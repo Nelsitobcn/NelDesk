@@ -92,6 +92,15 @@ class _RawTouchGestureDetectorRegionState
   int _cacheLongPressPositionTs = 0;
   double _mouseScrollIntegral = 0; // mouse scroll speed controller
   double _scale = 1;
+  // NelDesk: two fingers in touch mode. 0 = undecided, 1 = scroll, 2 = pinch.
+  int _nelTwoFingerMode = 0;
+  Offset _nelTwoFingerTravel = Offset.zero;
+  Offset _nelScrollUnsent = Offset.zero;
+  Offset _nelLastFocal = Offset.zero;
+  bool get _nelTwoFingerScroll =>
+      !(isDesktop || isWebDesktop) &&
+      ffiModel.touchMode &&
+      !ffiModel.isPeerMobile;
 
   // Workaround tap down event when two fingers are used to scale(mobile)
   TapDownDetails? _lastTapDownDetails;
@@ -451,6 +460,16 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    _nelTwoFingerMode = 0;
+    _nelTwoFingerTravel = Offset.zero;
+    _nelScrollUnsent = Offset.zero;
+    _nelLastFocal = d.localFocalPoint;
+    if (_nelTwoFingerScroll && _touchModePanStarted) {
+      // A one-finger drag had pressed the left button: release it so the
+      // two-finger gesture never drags anything on the remote.
+      _touchModePanStarted = false;
+      inputModel.sendMouse('up', MouseButtons.left);
+    }
     if (isSpecialHoldDragActive) {
       // Initialize the last focal point to calculate deltas manually.
       _lastSpecialHoldDragFocalPoint = d.focalPoint;
@@ -483,6 +502,40 @@ class _RawTouchGestureDetectorRegionState
                 PointerEventToRust(kPointerEventKindTouch, 'scale', scale)
                     .toJson()));
       }
+    } else if (_nelTwoFingerScroll && _nelTwoFingerMode != 2) {
+      // NelDesk: two fingers moving without pinching scroll the remote.
+      final delta = d.localFocalPoint - _nelLastFocal;
+      _nelLastFocal = d.localFocalPoint;
+      if (_nelTwoFingerMode == 0) {
+        _nelTwoFingerTravel += delta;
+        if ((d.scale - 1).abs() > 0.08) {
+          _nelTwoFingerMode = 2;
+          _scale = 1;
+          return;
+        }
+        if (_nelTwoFingerTravel.distance < 12) return;
+        _nelTwoFingerMode = 1;
+        // Put the remote cursor under the fingers (no click) so the wheel
+        // reaches the window the user is looking at.
+        if (!ffi.cursorModel.isInRemoteRect(d.localFocalPoint) ||
+            ffi.cursorModel
+                .shouldBlock(d.localFocalPoint.dx, d.localFocalPoint.dy)) {
+          _nelTwoFingerMode = 2;
+          return;
+        }
+        await ffi.cursorModel.move(d.localFocalPoint.dx, d.localFocalPoint.dy);
+        _nelScrollUnsent = _nelTwoFingerTravel;
+      } else {
+        _nelScrollUnsent += delta;
+      }
+      final x = _nelScrollUnsent.dx.truncate();
+      final y = _nelScrollUnsent.dy.truncate();
+      if (x != 0 || y != 0) {
+        _nelScrollUnsent -= Offset(x.toDouble(), y.toDouble());
+        await bind.sessionSendMouse(
+            sessionId: sessionId,
+            msg: '{"type": "trackpad", "x": "$x", "y": "$y"}');
+      }
     } else {
       // mobile
       ffi.canvasModel.updateScale(d.scale / _scale, d.focalPoint);
@@ -508,7 +561,9 @@ class _RawTouchGestureDetectorRegionState
       // No idea why we need to set the view style to "" here.
       // bind.sessionSetViewStyle(sessionId: sessionId, value: "");
     }
-    if (!isSpecialHoldDragActive) {
+    final nelScrolled = _nelTwoFingerMode == 1;
+    _nelTwoFingerMode = 0;
+    if (!isSpecialHoldDragActive && !nelScrolled) {
       await inputModel.sendMouse('up', MouseButtons.left);
     }
   }
