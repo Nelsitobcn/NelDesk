@@ -4,7 +4,7 @@ import Speech
 import AVFoundation
 
 @main
-@objc class AppDelegate: FlutterAppDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   // NelDesk: background task that keeps the connection alive for the ~30 s
   // iOS grants after leaving the app, so a quick app switch does not drop it.
   private var nelBackgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -14,11 +14,7 @@ import AVFoundation
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    GeneratedPluginRegistrant.register(with: self)
     dummyMethodToEnforceBundling();
-    if let registrar = self.registrar(forPlugin: "NelDictation") {
-      nelDictation = NelDictation(messenger: registrar.messenger())
-    }
     // Notifications work with both the AppDelegate and the UIScene lifecycles.
     NotificationCenter.default.addObserver(
       self, selector: #selector(nelDidEnterBackground),
@@ -27,6 +23,15 @@ import AVFoundation
       self, selector: #selector(nelWillEnterForeground),
       name: UIApplication.willEnterForegroundNotification, object: nil)
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  // iOS 27 requires the UIScene lifecycle: plugins are registered once the
+  // implicit Flutter engine exists.
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "NelDictation") {
+      nelDictation = NelDictation(messenger: registrar.messenger())
+    }
   }
 
   @objc private func nelDidEnterBackground() {
