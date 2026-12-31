@@ -176,6 +176,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // Key-ups may have been lost while we were away (NelDesk "mute key").
       if (isIOS) gFFI.inputModel.releaseAllPressedKeys();
       _restoreInputOnResume();
+      if (isIOS && !keyboardVisibilityController.isVisible) {
+        // The status bar may come back while away and shrink the image.
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+      }
       if (isIOS) _nelReconnectIfAwayTooLong();
     } else if (isIOS &&
         (state == AppLifecycleState.inactive ||
@@ -520,7 +524,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               }
                               return Container(
                                 color: MyTheme.canvasColor,
-                                child: inputModel.isPhysicalMouse.value
+                                // NelDesk: on iOS the finger is always
+                                // listened to. This only rebuilds when the size
+                                // changes; doing so with the trackpad in use
+                                // left touch dead. Handlers skip the mouse.
+                                child: !isIOS &&
+                                        inputModel.isPhysicalMouse.value
                                     ? getBodyForMobile()
                                     : RawTouchGestureDetectorRegion(
                                         child: getBodyForMobile(),
