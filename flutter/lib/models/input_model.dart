@@ -1141,6 +1141,15 @@ class InputModel {
     _relativeMouse.onWindowFocus();
   }
 
+  // NelDesk: pointer events are global, but on iOS the canvas is drawn inside a
+  // SafeArea. Without this the Mac cursor sits below the iPad pointer's tip.
+  // The floating mouse already works in canvas coordinates.
+  static Offset _nelCanvasPos(Offset global) {
+    if (!isIOS) return global;
+    final padding = MediaQueryData.fromView(ui.window).padding;
+    return global - Offset(padding.left, padding.top);
+  }
+
   void onPointHoverImage(PointerHoverEvent e) {
     _stopFling = true;
     if (isViewOnly && !showMyCursor) return;
@@ -1165,7 +1174,7 @@ class InputModel {
     }
     if (isPhysicalMouse.value) {
       if (!_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
-        handleMouse(_getMouseEvent(e, _kMouseEventMove), e.position,
+        handleMouse(_getMouseEvent(e, _kMouseEventMove), _nelCanvasPos(e.position),
             edgeScroll: useEdgeScroll);
       }
     }
@@ -1389,7 +1398,7 @@ class InputModel {
         _relativeMouse
             .sendRelativeMouseButton(_getMouseEvent(e, _kMouseEventDown));
       } else {
-        handleMouse(_getMouseEvent(e, _kMouseEventDown), e.position);
+        handleMouse(_getMouseEvent(e, _kMouseEventDown), _nelCanvasPos(e.position));
       }
     }
   }
@@ -1411,7 +1420,7 @@ class InputModel {
         _relativeMouse
             .sendRelativeMouseButton(_getMouseEvent(e, _kMouseEventUp));
       } else {
-        handleMouse(_getMouseEvent(e, _kMouseEventUp), e.position);
+        handleMouse(_getMouseEvent(e, _kMouseEventUp), _nelCanvasPos(e.position));
       }
     }
   }
@@ -1433,7 +1442,7 @@ class InputModel {
     }
     if (isPhysicalMouse.value) {
       if (!_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
-        handleMouse(_getMouseEvent(e, _kMouseEventMove), e.position,
+        handleMouse(_getMouseEvent(e, _kMouseEventMove), _nelCanvasPos(e.position),
             edgeScroll: useEdgeScroll);
       }
     }

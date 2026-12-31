@@ -246,6 +246,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         ),
       );
 
+  // NelDesk: fit again when the free space changes (status bar, resized iPadOS
+  // window). The soft keyboard has its own handling, so it is left out.
+  Size? _nelFitSize;
+  double? _nelFitTop;
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (!isIOS) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final m = MediaQueryData.fromView(View.of(context));
+      if (m.viewInsets.bottom > 0) return;
+      if (_nelFitSize == m.size && _nelFitTop == m.padding.top) return;
+      _nelFitSize = m.size;
+      _nelFitTop = m.padding.top;
+      gFFI.canvasModel.updateViewStyle();
+    });
+  }
+
   void onSoftKeyboardChanged(bool visible) {
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
@@ -484,6 +503,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     child: isWebDesktop
                         ? getBodyForDesktopWithListener()
                         : SafeArea(
+                            // NelDesk: the canvas reaches the bottom edge; keep
+                            // the Mac's Dock touchable down there on iOS.
+                            bottom: !isIOS,
                             child:
                                 OrientationBuilder(builder: (ctx, orientation) {
                               if (_currentOrientation != orientation) {

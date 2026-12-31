@@ -168,8 +168,10 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
           localPosition: d.localFocalPoint,
           delta: d.focalPointDelta);
 
-  DragEndDetails _getDragEndDetails(ScaleEndDetails d) =>
-      DragEndDetails(velocity: d.velocity);
+  // NelDesk: "end" also fires when a second finger lands; only a real lift
+  // carries speed, so that never becomes inertia.
+  DragEndDetails _getDragEndDetails(ScaleEndDetails d) => DragEndDetails(
+      velocity: d.pointerCount == 0 ? d.velocity : Velocity.zero);
 
   @override
   void rejectGesture(int pointer) {

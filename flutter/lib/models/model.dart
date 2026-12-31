@@ -2266,7 +2266,10 @@ class CanvasModel with ChangeNotifier {
       //  - Portrait: additionally subtract top padding (e.g. status bar / notch)
       //  - Landscape: does not subtract mediaData.padding.top/bottom (home indicator auto-hides)
       final isPortrait = size.height > size.width;
-      if (isPortrait) {
+      // NelDesk: the canvas lives inside a SafeArea, so whatever the system keeps
+      // at the top (status bar, iPadOS window controls) also pushes it down in
+      // landscape; not subtracting it made the Mac overflow at the bottom.
+      if (isPortrait || isIOS) {
         // In portrait mode, subtract the top safe-area padding (e.g. status bar / notch)
         // so the remote image is not truncated, while keeping the bottom inset to avoid
         // introducing unnecessary blank space around the canvas.

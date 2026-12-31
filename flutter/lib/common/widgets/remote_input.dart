@@ -11,6 +11,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 
+import './nel_touch_scroll.dart';
 import './gestures.dart';
 
 class RawKeyFocusScope extends StatelessWidget {
@@ -92,15 +93,128 @@ class _RawTouchGestureDetectorRegionState
   int _cacheLongPressPositionTs = 0;
   double _mouseScrollIntegral = 0; // mouse scroll speed controller
   double _scale = 1;
-  // NelDesk: two fingers in touch mode. 0 = undecided, 1 = scroll, 2 = pinch.
-  int _nelTwoFingerMode = 0;
-  Offset _nelTwoFingerTravel = Offset.zero;
-  Offset _nelScrollUnsent = Offset.zero;
-  Offset _nelLastFocal = Offset.zero;
-  bool get _nelTwoFingerScroll =>
-      !(isDesktop || isWebDesktop) &&
+
+  // NelDesk: touch mode as on an iPad. One finger scrolls, press-and-hold then
+  // move drags, press-and-hold and release is the right click. Two fingers
+  // keep zooming and panning the canvas.
+  bool get _nelTouch =>
+      isIOS &&
       ffiModel.touchMode &&
-      !ffiModel.isPeerMobile;
+      !ffiModel.isPeerMobile &&
+      !widget.isCamera &&
+      !inputModel.relativeMouseMode.value;
+  late final NelTouchScroller _nelScroller = NelTouchScroller((x, y) {
+    if (inputModel.isViewOnly) return;
+    // Queued after the cursor move, so the right window gets the scroll.
+    final pending = _nelScrollBatch;
+    if (pending != null) {
+      pending[0] += x;
+      pending[1] += y;
+      return;
+    }
+    final batch = _nelScrollBatch = [x, y];
+    _nelEnqueue(() async {
+      if (identical(_nelScrollBatch, batch)) _nelScrollBatch = null;
+      if (batch[0] == 0 && batch[1] == 0) return;
+      await bind.sessionSendMouse(
+          sessionId: sessionId,
+          msg: '{"type": "trackpad", "x": "${batch[0]}", "y": "${batch[1]}"}');
+    });
+  });
+  // Scroll waiting in the queue: x, y. A new slide starts its own.
+  List<int>? _nelScrollBatch;
+  bool _nelScrolling = false;
+  bool _nelPanIgnored = false; // this slide began where scrolling is blocked
+  // Where and when a touch only stopped the inertia. Its tap is reported up to
+  // 300 ms later, maybe after the next touch, so it is matched by position.
+  Offset? _nelStopPos;
+  int _nelStopTs = 0;
+  bool _nelTakeStopTap(Offset pos, double slop) {
+    final at = _nelStopPos;
+    if (at == null) return false;
+    if (DateTime.now().millisecondsSinceEpoch - _nelStopTs > 1000) {
+      _nelStopPos = null;
+      return false;
+    }
+    if ((pos - at).distance > slop) return false;
+    _nelStopPos = null;
+    return true;
+  }
+  bool _nelHolding = false; // long press recognized, finger still down
+  bool _nelDragging = false; // left button is down on the remote
+  // Keeps down / move / up in order although each one is asynchronous.
+  Future<void> _nelQueue = Future.value();
+  void _nelEnqueue(Future<void> Function() f) {
+    _nelQueue = _nelQueue.then((_) => f()).catchError((e) {
+      debugPrint('NelDesk touch: $e');
+    });
+  }
+
+  // Only the newest finger position is sent, so moves never pile up in front of
+  // the button release.
+  Offset? _nelDragTo;
+  void _nelDragMove(Offset pos) {
+    final pending = _nelDragTo != null;
+    _nelDragTo = pos;
+    if (pending) return;
+    _nelEnqueue(() async {
+      final to = _nelDragTo;
+      _nelDragTo = null;
+      if (to != null) await ffi.cursorModel.move(to.dx, to.dy);
+    });
+  }
+
+  void _nelReleaseDrag() {
+    _nelHolding = false;
+    if (!_nelDragging) return;
+    _nelDragging = false;
+    _nelEnqueue(() async => await inputModel.sendMouse('up', MouseButtons.left));
+  }
+
+  void _nelScrollStart(Offset pos) {
+    _nelScrolling = false;
+    _nelScroller.stop();
+    // A second finger must not move the cursor away from an ongoing drag.
+    if (_nelHolding ||
+        ffi.cursorModel.shouldBlock(pos.dx, pos.dy) ||
+        !ffi.cursorModel.isInRemoteRect(pos)) {
+      _nelPanIgnored = true;
+      return;
+    }
+    _nelStopPos = null;
+    _nelScrollBatch = null;
+    _nelScrolling = true;
+    // The wheel goes to the window under the cursor: put it under the finger.
+    _nelEnqueue(() async => await ffi.cursorModel.move(pos.dx, pos.dy));
+  }
+
+  // Finger points to remote scroll points, so the content follows the finger.
+  // The canvas works in pixels; a HiDPI Mac scrolls in points (half of them).
+  Offset _nelToRemote(Offset d) {
+    final displays = ffiModel.pi.getCurDisplays();
+    final reported = displays.isEmpty ? 1.0 : displays[0].scale;
+    final hidpi = reported > 0 ? reported : 1.0;
+    final s = ffi.canvasModel.scale * hidpi;
+    return s > 0 ? d / s : Offset.zero;
+  }
+
+  void _nelScrollBy(Offset delta) {
+    if (_nelScrolling) _nelScroller.drag(_nelToRemote(delta));
+  }
+
+  void _nelScrollEnd(Offset pointsPerSecond) {
+    if (_nelScrolling) {
+      _nelScroller.fling(_nelToRemote(pointsPerSecond));
+    }
+    _nelScrolling = false;
+  }
+
+  @override
+  void dispose() {
+    _nelScroller.stop();
+    _nelReleaseDrag();
+    super.dispose();
+  }
 
   // Workaround tap down event when two fingers are used to scale(mobile)
   TapDownDetails? _lastTapDownDetails;
@@ -127,9 +241,15 @@ class _RawTouchGestureDetectorRegionState
 
   @override
   Widget build(BuildContext context) {
-    return RawGestureDetector(
-      child: widget.child,
-      gestures: makeGestures(context),
+    return Listener(
+      // Once a long press is accepted, Flutter reports no cancel for it: when
+      // iPadOS takes the touch away, the button would stay down on the Mac.
+      // Any finger counts: a drag cut short is better than a stuck button.
+      onPointerCancel: (_) => _nelReleaseDrag(),
+      child: RawGestureDetector(
+        child: widget.child,
+        gestures: makeGestures(context),
+      ),
     );
   }
 
@@ -168,6 +288,19 @@ class _RawTouchGestureDetectorRegionState
     }
     // Filter duplicate touch tap events on iOS (Magic Mouse issue).
     if (inputModel.shouldIgnoreTouchTap(d.globalPosition)) {
+      return;
+    }
+    if (_nelTouch) {
+      // A second finger must not click in the middle of a drag.
+      if (_nelHolding || _nelTakeStopTap(d.localPosition, kTouchSlop * 2)) {
+        return;
+      }
+      final pos = d.localPosition;
+      _nelEnqueue(() async {
+        if (await ffi.cursorModel.move(pos.dx, pos.dy)) {
+          await inputModel.tap(MouseButtons.left);
+        }
+      });
       return;
     }
     if (handleTouch) {
@@ -210,6 +343,7 @@ class _RawTouchGestureDetectorRegionState
     }
     if (handleTouch) {
       _lastPosOfDoubleTapDown = d.localPosition;
+      if (_nelTouch) return; // onDoubleTap moves and clicks, in order
       await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
     } else {
       _lastTapDownPositionForMouseMode = d.localPosition;
@@ -218,6 +352,19 @@ class _RawTouchGestureDetectorRegionState
 
   onDoubleTap() async {
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+    if (_nelTouch) {
+      if (_nelHolding) return;
+      final pos = _lastPosOfDoubleTapDown;
+      // If the first tap only stopped the inertia, this is a single click.
+      final single = _nelTakeStopTap(pos, kDoubleTapSlop + kTouchSlop);
+      _nelEnqueue(() async {
+        if (await ffi.cursorModel.move(pos.dx, pos.dy)) {
+          await inputModel.tap(MouseButtons.left);
+          if (!single) await inputModel.tap(MouseButtons.left);
+        }
+      });
       return;
     }
     if (ffiModel.touchMode && ffi.cursorModel.lastIsBlocked) {
@@ -242,6 +389,13 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    // First callback of every touch.
+    if (_nelScroller.stop()) {
+      _nelStopPos = d.localPosition;
+      _nelStopTs = DateTime.now().millisecondsSinceEpoch;
+    }
+    _nelPanIgnored = false;
+    _nelReleaseDrag();
     if (handleTouch) {
       _lastPosOfDoubleTapDown = d.localPosition;
       _cacheLongPressPosition = d.localPosition;
@@ -260,9 +414,24 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onLongPressUp() async {
+    // Before the device check: a trackpad click during the drag changes it.
+    if (_nelHolding) {
+      final rightClick = !_nelDragging;
+      _nelReleaseDrag();
+      if (rightClick) {
+        final pos = _cacheLongPressPosition;
+        _nelEnqueue(() async {
+          if (await ffi.cursorModel.move(pos.dx, pos.dy)) {
+            await inputModel.tap(MouseButtons.right);
+          }
+        });
+      }
+      return;
+    }
     if (isNotTouchBasedDevice()) {
       return;
     }
+    if (_nelTouch) return; // the drag was already released
     if (handleTouch) {
       await inputModel.tapUp(MouseButtons.left);
     }
@@ -271,6 +440,14 @@ class _RawTouchGestureDetectorRegionState
   // for mobiles
   onLongPress() async {
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+    if (_nelTouch) {
+      // Right click or drag: decided when the finger moves or lifts.
+      _nelStopPos = null;
+      final pos = _cacheLongPressPosition;
+      _nelHolding = !ffi.cursorModel.shouldBlock(pos.dx, pos.dy) &&
+          ffi.cursorModel.isInRemoteRect(pos);
       return;
     }
     if (!ffi.ffiModel.isPeerMobile) {
@@ -294,6 +471,24 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onLongPressMoveUpdate(LongPressMoveUpdateDetails d) async {
+    if (_nelHolding) {
+      final pos = d.localPosition;
+      if (!_nelDragging) {
+        if (d.localOffsetFromOrigin.distance < 8) return;
+        final from = _cacheLongPressPosition;
+        if (ffi.cursorModel.shouldBlock(from.dx, from.dy) ||
+            !ffi.cursorModel.isInRemoteRect(from)) {
+          return;
+        }
+        _nelDragging = true;
+        _nelEnqueue(() async {
+          await ffi.cursorModel.move(from.dx, from.dy);
+          await inputModel.sendMouse('down', MouseButtons.left);
+        });
+      }
+      _nelDragMove(pos);
+      return;
+    }
     if (!ffiModel.isPeerMobile || isNotTouchBasedDevice()) {
       return;
     }
@@ -335,6 +530,11 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    if (_nelTouch) {
+      // A tap quickly followed by a slide: still a scroll.
+      _nelScrollStart(_cacheLongPressPosition);
+      return;
+    }
     if (!handleTouch) {
       if (isSpecialHoldDragActive) return;
       await inputModel.sendMouse('down', MouseButtons.left);
@@ -345,6 +545,10 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    if (_nelTouch) {
+      _nelScrollBy(d.delta);
+      return;
+    }
     if (!handleTouch) {
       if (isSpecialHoldDragActive) return;
       await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch);
@@ -353,6 +557,11 @@ class _RawTouchGestureDetectorRegionState
 
   onHoldDragEnd(DragEndDetails d) async {
     if (isNotTouchBasedDevice()) {
+      _nelScrolling = false;
+      return;
+    }
+    if (_nelTouch) {
+      _nelScrollEnd(Offset.zero);
       return;
     }
     if (!handleTouch) {
@@ -365,6 +574,10 @@ class _RawTouchGestureDetectorRegionState
     _lastTapDownDetails = null;
     lastDeviceKind = d.kind ?? lastDeviceKind;
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+    if (_nelTouch) {
+      _nelScrollStart(d.localPosition);
       return;
     }
     if (handleTouch) {
@@ -416,6 +629,13 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    if (_nelTouch) {
+      // The recognizer skips "start" when a swipe follows another within
+      // 200 ms, which is how people scroll long pages.
+      if (!_nelScrolling && !_nelPanIgnored) _nelScrollStart(d.localPosition);
+      _nelScrollBy(d.delta);
+      return;
+    }
     if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
       return;
     }
@@ -433,6 +653,11 @@ class _RawTouchGestureDetectorRegionState
   onOneFingerPanEnd(DragEndDetails d) async {
     _touchModePanStarted = false;
     if (isNotTouchBasedDevice()) {
+      _nelScrolling = false;
+      return;
+    }
+    if (_nelTouch) {
+      _nelScrollEnd(d.velocity.pixelsPerSecond);
       return;
     }
     if (isDesktop || isWebDesktop) {
@@ -452,6 +677,7 @@ class _RawTouchGestureDetectorRegionState
   // double-click problem on iPad with magic mouse.
   onOneFingerPanCancel() {
     _touchModePanStarted = false;
+    _nelScrolling = false;
   }
 
   // scale + pan event
@@ -460,16 +686,9 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    _nelTwoFingerMode = 0;
-    _nelTwoFingerTravel = Offset.zero;
-    _nelScrollUnsent = Offset.zero;
-    _nelLastFocal = d.localFocalPoint;
-    if (_nelTwoFingerScroll && _touchModePanStarted) {
-      // A one-finger drag had pressed the left button: release it so the
-      // two-finger gesture never drags anything on the remote.
-      _touchModePanStarted = false;
-      inputModel.sendMouse('up', MouseButtons.left);
-    }
+    _nelScrolling = false;
+    _nelStopPos = null;
+    _nelScroller.stop();
     if (isSpecialHoldDragActive) {
       // Initialize the last focal point to calculate deltas manually.
       _lastSpecialHoldDragFocalPoint = d.focalPoint;
@@ -502,40 +721,6 @@ class _RawTouchGestureDetectorRegionState
                 PointerEventToRust(kPointerEventKindTouch, 'scale', scale)
                     .toJson()));
       }
-    } else if (_nelTwoFingerScroll && _nelTwoFingerMode != 2) {
-      // NelDesk: two fingers moving without pinching scroll the remote.
-      final delta = d.localFocalPoint - _nelLastFocal;
-      _nelLastFocal = d.localFocalPoint;
-      if (_nelTwoFingerMode == 0) {
-        _nelTwoFingerTravel += delta;
-        if ((d.scale - 1).abs() > 0.08) {
-          _nelTwoFingerMode = 2;
-          _scale = 1;
-          return;
-        }
-        if (_nelTwoFingerTravel.distance < 12) return;
-        _nelTwoFingerMode = 1;
-        // Put the remote cursor under the fingers (no click) so the wheel
-        // reaches the window the user is looking at.
-        if (!ffi.cursorModel.isInRemoteRect(d.localFocalPoint) ||
-            ffi.cursorModel
-                .shouldBlock(d.localFocalPoint.dx, d.localFocalPoint.dy)) {
-          _nelTwoFingerMode = 2;
-          return;
-        }
-        await ffi.cursorModel.move(d.localFocalPoint.dx, d.localFocalPoint.dy);
-        _nelScrollUnsent = _nelTwoFingerTravel;
-      } else {
-        _nelScrollUnsent += delta;
-      }
-      final x = _nelScrollUnsent.dx.truncate();
-      final y = _nelScrollUnsent.dy.truncate();
-      if (x != 0 || y != 0) {
-        _nelScrollUnsent -= Offset(x.toDouble(), y.toDouble());
-        await bind.sessionSendMouse(
-            sessionId: sessionId,
-            msg: '{"type": "trackpad", "x": "$x", "y": "$y"}');
-      }
     } else {
       // mobile
       ffi.canvasModel.updateScale(d.scale / _scale, d.focalPoint);
@@ -561,9 +746,8 @@ class _RawTouchGestureDetectorRegionState
       // No idea why we need to set the view style to "" here.
       // bind.sessionSetViewStyle(sessionId: sessionId, value: "");
     }
-    final nelScrolled = _nelTwoFingerMode == 1;
-    _nelTwoFingerMode = 0;
-    if (!isSpecialHoldDragActive && !nelScrolled) {
+    // In iPad-like touch mode no button was pressed, so nothing to release.
+    if (!isSpecialHoldDragActive && !_nelTouch) {
       await inputModel.sendMouse('up', MouseButtons.left);
     }
   }
@@ -606,6 +790,7 @@ class _RawTouchGestureDetectorRegionState
         instance
           ..onLongPressDown = onLongPressDown
           ..onLongPressUp = onLongPressUp
+          ..onLongPressCancel = _nelReleaseDrag
           ..onLongPress = onLongPress
           ..onLongPressMoveUpdate = onLongPressMoveUpdate;
       }),
@@ -628,6 +813,11 @@ class _RawTouchGestureDetectorRegionState
       CustomTouchGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
               () => CustomTouchGestureRecognizer(), (instance) {
+        // 10 pt before a slide starts, as iPadOS does, instead of Flutter's 36.
+        instance.gestureSettings =
+            _nelTouch
+                ? const DeviceGestureSettings(touchSlop: 5)
+                : MediaQuery.maybeGestureSettingsOf(context);
         instance.onOneFingerPanStart =
             (DragStartDetails d) => onOneFingerPanStart(context, d);
         instance
