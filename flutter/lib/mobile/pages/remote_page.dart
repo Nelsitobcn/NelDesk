@@ -61,7 +61,9 @@ class RemotePage extends StatefulWidget {
 
 class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _timer;
-  bool _showBar = !isWebDesktop;
+  // On iPad the bar would cover the bottom of the Mac screen (the Dock): it
+  // starts folded and the round button opens it.
+  bool _showBar = !isWebDesktop && !isIOS;
   bool _showGestureHelp = false;
   String _value = '';
   Orientation? _currentOrientation;
