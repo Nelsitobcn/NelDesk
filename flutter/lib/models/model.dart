@@ -1930,7 +1930,8 @@ class ImageModel with ChangeNotifier {
     final size = parent.target!.canvasModel.getSize();
     final xscale = size.width / _image!.width;
     final yscale = size.height / _image!.height;
-    return min(xscale, yscale) / 1.5;
+    // iPad: never smaller than the whole remote screen.
+    return isIOS ? min(xscale, yscale) : min(xscale, yscale) / 1.5;
   }
 
   updateUserTextureRender() {
@@ -2266,7 +2267,10 @@ class CanvasModel with ChangeNotifier {
       //  - Portrait: additionally subtract top padding (e.g. status bar / notch)
       //  - Landscape: does not subtract mediaData.padding.top/bottom (home indicator auto-hides)
       final isPortrait = size.height > size.width;
-      if (isPortrait) {
+      // NelDesk: the canvas lives inside a SafeArea, so whatever the system keeps
+      // at the top (status bar, iPadOS window controls) also pushes it down in
+      // landscape; not subtracting it made the Mac overflow at the bottom.
+      if (isPortrait || isIOS) {
         // In portrait mode, subtract the top safe-area padding (e.g. status bar / notch)
         // so the remote image is not truncated, while keeping the bottom inset to avoid
         // introducing unnecessary blank space around the canvas.
@@ -2614,8 +2618,24 @@ class CanvasModel with ChangeNotifier {
     notifyListeners();
   }
 
+  // iPad: keep the image against the screen edges, so that it can't be lost or
+  // left hanging below the screen. An image smaller than the screen is centered.
+  void _nelClampOffset() {
+    if (!isIOS) return;
+    final view = getSize();
+    final w = getDisplayWidth() * _scale;
+    final h = getDisplayHeight() * _scale;
+    if (w <= 0 || h <= 0) return;
+    final minX = view.width - w;
+    _x = minX >= 0 ? minX / 2 : min(max(_x, minX), 0.0);
+    final minY = view.height - h;
+    _y = nelTopInset +
+        (minY >= 0 ? minY / 2 : min(max(_y - nelTopInset, minY), 0.0));
+  }
+
   panX(double dx) {
     _x += dx;
+    _nelClampOffset();
     if (isMobile) {
       isMobileCanvasChanged = true;
     }
@@ -2633,6 +2653,7 @@ class CanvasModel with ChangeNotifier {
 
   panY(double dy) {
     _y += dy;
+    _nelClampOffset();
     if (isMobile) {
       isMobileCanvasChanged = true;
     }
@@ -2655,6 +2676,7 @@ class CanvasModel with ChangeNotifier {
     // (focalPoint.dy - _y_1 - adjust) / s1 + displayOriginY = (focalPoint.dy - _y_2 - adjust) / s2 + displayOriginY
     // _y_2 = focalPoint.dy - adjust - (focalPoint.dy - _y_1 - adjust) / s1 * s2
     _y = focalPoint.dy - adjust - (focalPoint.dy - _y - adjust) / s * _scale;
+    _nelClampOffset();
     if (isMobile) {
       isMobileCanvasChanged = true;
     }

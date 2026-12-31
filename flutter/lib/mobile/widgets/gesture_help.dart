@@ -291,11 +291,17 @@ class _GestureHelpState extends State<GestureHelp> {
                               GestureIcons.iconGesturePressHold,
                               translate("One-Long Tap"),
                               translate("Right Mouse")),
+                          if (isIOS)
+                            GestureInfo(
+                                width,
+                                GestureIcons.iconGesturePressHold,
+                                "Mantener y mover",
+                                translate("Mouse Drag")),
                           GestureInfo(
                               width,
                               GestureIcons.iconGestureFSwipeRight,
                               translate("One-Finger Move"),
-                              translate("Mouse Drag")),
+                              translate(isIOS ? "Mouse Wheel" : "Mouse Drag")),
                           GestureInfo(
                               width,
                               GestureIcons.iconGestureFThreeFingers,

@@ -61,7 +61,9 @@ class RemotePage extends StatefulWidget {
 
 class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _timer;
-  bool _showBar = !isWebDesktop;
+  // On iPad the bar would cover the bottom of the Mac screen (the Dock): it
+  // starts folded and the round button opens it.
+  bool _showBar = !isWebDesktop && !isIOS;
   bool _showGestureHelp = false;
   String _value = '';
   Orientation? _currentOrientation;
@@ -174,6 +176,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // Key-ups may have been lost while we were away (NelDesk "mute key").
       if (isIOS) gFFI.inputModel.releaseAllPressedKeys();
       _restoreInputOnResume();
+      if (isIOS && !keyboardVisibilityController.isVisible) {
+        // The status bar may come back while away and shrink the image.
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+      }
       if (isIOS) _nelReconnectIfAwayTooLong();
     } else if (isIOS &&
         (state == AppLifecycleState.inactive ||
@@ -245,6 +251,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           color: bgColor,
         ),
       );
+
+  // NelDesk: fit again when the free space changes (status bar, resized iPadOS
+  // window). The soft keyboard has its own handling, so it is left out.
+  Size? _nelFitSize;
+  double? _nelFitTop;
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (!isIOS) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final m = MediaQueryData.fromView(View.of(context));
+      if (m.viewInsets.bottom > 0) return;
+      if (_nelFitSize == m.size && _nelFitTop == m.padding.top) return;
+      _nelFitSize = m.size;
+      _nelFitTop = m.padding.top;
+      gFFI.canvasModel.updateViewStyle();
+    });
+  }
 
   void onSoftKeyboardChanged(bool visible) {
     if (!visible) {
@@ -484,6 +509,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     child: isWebDesktop
                         ? getBodyForDesktopWithListener()
                         : SafeArea(
+                            // NelDesk: the canvas reaches the bottom edge; keep
+                            // the Mac's Dock touchable down there on iOS.
+                            bottom: !isIOS,
                             child:
                                 OrientationBuilder(builder: (ctx, orientation) {
                               if (_currentOrientation != orientation) {
@@ -496,7 +524,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               }
                               return Container(
                                 color: MyTheme.canvasColor,
-                                child: inputModel.isPhysicalMouse.value
+                                // NelDesk: on iOS the finger is always
+                                // listened to. This only rebuilds when the size
+                                // changes; doing so with the trackpad in use
+                                // left touch dead. Handlers skip the mouse.
+                                child: !isIOS &&
+                                        inputModel.isPhysicalMouse.value
                                     ? getBodyForMobile()
                                     : RawTouchGestureDetectorRegion(
                                         child: getBodyForMobile(),
