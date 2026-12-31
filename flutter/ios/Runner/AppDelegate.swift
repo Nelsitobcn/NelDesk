@@ -58,6 +58,15 @@ import AVFoundation
   }
 }
 
+// NelDesk: the Mac's Dock sits on the same edge as the iPad's "go home" swipe.
+// The first swipe from the bottom belongs to the app; a second one goes home.
+// Flutter hides the home indicator in a session, and hiding it cancels this.
+@objc(NelFlutterViewController)
+final class NelFlutterViewController: FlutterViewController {
+  override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .bottom }
+  override var prefersHomeIndicatorAutoHidden: Bool { false }
+}
+
 // NelDesk: continuous dictation. While controlling the Mac there is no text
 // field, so the iPadOS dictation mic never shows up. This listens with the
 // Speech framework (Spanish) and, after each short pause, hands the phrase to
